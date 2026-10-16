@@ -25,8 +25,13 @@ Run `<tool> help` (or `--help`) on any of these for the full command list.
 ### System & terminal
 | Tool | What it does |
 | --- | --- |
-| `cs` | Pretty grid of which CLI tools you have installed (development, AI, cloud, editors, search, network, db, system, smart home, custom). |
+| `cs` | Overview of everything on this Mac: own apps (installed / running), web apps and projects (port, running), own CLI tools by topic, and system tools. `cs apps\|web\|cli\|sys`, `cs -a`, `cs <search>`. |
 | `pc` | One-screen system dashboard: hostname, OS, CPU, RAM, network, disk, battery, top processes, Ollama models, Docker containers. |
+
+### Secrets / API keys
+| Tool | What it does |
+| --- | --- |
+| `apikey` | Central API-key vault in the macOS Keychain, built for terminal use **and for coding agents** (Claude Code, Codex, opencode). `add`/`set`/`rm`/`rename`/`edit`, `list` (never shows secrets), `get`, `run --only a,b -- <cmd>` (inject exactly the keys a command needs as env vars; file-type keys become a path to a 600 temp file), `env --out .env` (write/merge a project .env with mode 600), `scan` (find keys scattered in `.zshrc`, `~/.config`, project `.env` files and import them), `export`/`import` (AES-256 encrypted backup for the second Mac, imports are validated strictly), `check` (validate keys against the provider API without showing them), `credits` (remaining balance: OpenRouter/DeepSeek/ElevenLabs via API, billing links for the rest), `providers` (env-var name + console URL for 40+ services), `agent-setup` (writes an instruction block into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` plus a Claude skill), `doctor`, `selftest` (73 checks in a throwaway keychain). Secrets are never accepted as CLI arguments; metadata lives in `~/.config/apikey/index.json`. Python 3.9+, stdlib only. |
 
 ### Smart home / hardware
 | Tool | Requires | What it does |
@@ -35,7 +40,7 @@ Run `<tool> help` (or `--help`) on any of these for the full command list.
 | `audio` | `switchaudio-osx` | Audio routing: switch input/output, list devices, set volume, mute. |
 | `wifi` | — | Wi-Fi: status, list, connect, disconnect, on/off, password of current network, internal+external IP, speedtest. |
 | `screen` | `brightness` (optional) | Display: dark/light mode, mirror, brightness, resolution, lock. |
-| `elgato` | — | Elgato Key Light (mDNS auto-discovery): on/off, brightness, color temperature, favorites, fades. |
+| `elgato`, `micgain` | — | Elgato Key Light (mDNS auto-discovery): on/off, brightness, color temperature, favorites, fades. |
 | `scene` | — | Cross-tool presets — chain `screen`, `elgato`, `bt`, `audio` etc. into named scenes (`movie`, `work`, `sleep`, …). Stored in `~/.config/scenes/`. |
 
 ### Network
@@ -62,6 +67,20 @@ Run `<tool> help` (or `--help`) on any of these for the full command list.
 | `translate` | `transformers`, `sentencepiece`, `torch` | Many-to-many translation via mBART-50. |
 | `generate-image` | `diffusers`, `torch` | Stable Diffusion 3 Medium image generation. |
 | `llama` | `transformers`, `torch` | Local Llama 3.2-3B chat. |
+
+## Agents and `apikey`
+
+```bash
+apikey add openrouter          # once: paste the key (hidden input, or "z" = clipboard)
+apikey scan --import           # or: sweep .zshrc / ~/.config / project .env files and import what you find
+apikey agent-setup             # tell Claude Code, Codex and opencode where the keys live
+```
+
+From then on agents run `apikey list` to see what exists and `apikey run --only openrouter -- python3 main.py`
+(or `apikey env --only openrouter --out .env`) to use a key without the secret ever appearing in the transcript.
+Note for `run`: `$VAR` must be expanded inside the started command (`sh -c '… $OPENROUTER_API_KEY …'`), not by the
+calling shell. Claude Code's sandbox can reach the Keychain; Codex's sandbox cannot, so Codex has to run `apikey`
+with elevated permissions. Moving to another Mac: `apikey export` → copy the `.enc` file → `apikey import`.
 
 ### ConsultingOS apps
 
@@ -100,7 +119,7 @@ For `dictate` and `whisper`, drop ggml models into `~/.whisper/` (e.g. `ggml-bas
 
 ## Notes on `cs`
 
-`cs` only displays tools that are actually on `$PATH`. The catalog inside `bin/cs` is opinionated — feel free to edit it (add/remove/rename rows) to match what you actually use.
+`cs` only displays tools that are actually on `$PATH` (`cs -a` also lists the missing ones, greyed out). Apps are checked by bundle path, web apps by project folder and listening port. The catalog inside `bin/cs` is opinionated — edit the `app` / `web` / `tool` / `sys` rows to match what you actually use. The layout adapts to the terminal width.
 
 ## Notes on `scene`
 

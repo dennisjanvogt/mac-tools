@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# micgain — Eingangs-Gain (Preamp) eines Audio-Interfaces setzen und Rauschen messen.
+# Quelle: src/micgain/main.swift (CoreAudio), wird beim ersten Aufruf nach ~/.cache/micgain gebaut.
+set -uo pipefail
+SRC="${MICGAIN_SRC:-$HOME/.local/src/micgain/main.swift}"
+[ -f "$SRC" ] || SRC="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/src/micgain/main.swift"
+BIN="$HOME/.cache/micgain/micgain-bin"
+DEV="${MICGAIN_DEVICE:-Elgato XLR Dock}"
+
+usage() {
+    cat <<'TXT'
+micgain — Eingangs-Gain und Rauschmessung
+
+Usage: micgain [befehl] [gerät]
+
+  (ohne)             Gain des Geräts anzeigen
+  <dB>               Gain setzen, z. B. micgain 70   (Elgato XLR Dock: 0–75 dB, 1,5-dB-Raster)
+  default            Gerät als macOS-Standard-Eingang setzen
+  devices            Alle Eingabegeräte
+  measure [sek]      Aufnehmen und messen: RMS, Peak, Brumm (50/100 Hz), Hiss (>8 kHz). Standard 5 s
+  rebuild            Hilfsprogramm neu kompilieren
+  help
+
+Gerät: Teilmatch des Namens, Standard "Elgato XLR Dock" (oder $MICGAIN_DEVICE).
+Richtwerte Shure SM7B am Elgato XLR Dock: Sprache ≈ 70–72,5 dB, Peaks −12…−6 dBFS,
+Ruhepegel ≤ −45 dBFS. Siehe wissen/infra-agent/wissen/mikrofon-sm7b.md.
+TXT
+}
+
+build() {
+    mkdir -p "$(dirname "$BIN")"
+    swiftc -O "$SRC" -o "$BIN" 2>&1 | grep -v -i warning || true
+    [ -x "$BIN" ] || { echo "Bau fehlgeschlagen ($SRC)"; exit 1; }
+}
+[ -x "$BIN" ] && [ "$BIN" -nt "$SRC" ] || build
+
+band() { ffmpeg -hide_banner -i "$1" -af "$2,astats=measure_perchannel=none" -f null - 2>&1 | grep "RMS level" | awk '{printf "%.1f", $NF}'; }
+
+measure() {
+    command -v ffmpeg >/dev/null || { echo "ffmpeg fehlt (brew install ffmpeg)"; exit 1; }
+    local sec="${1:-5}" tmp; tmp="$(mktemp -t micgain).wav"
+    local idx; idx=$(ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | grep -i "$DEV" | grep -oE '\[[0-9]+\]' | tail -1 | tr -d '[]')
+    [ -n "${idx:-}" ] || { echo "Gerät '$DEV' nicht in AVFoundation"; exit 1; }
+    echo "Nehme ${sec} s von '$DEV' auf …"
+    ffmpeg -hide_banner -loglevel error -y -f avfoundation -i ":$idx" -t "$sec" -ac 1 -ar 48000 "$tmp"
+    local all; all=$(ffmpeg -hide_banner -i "$tmp" -af "astats=measure_perchannel=none" -f null - 2>&1)
+    echo "RMS   $(echo "$all" | grep 'RMS level' | awk '{printf "%.1f", $NF}') dBFS"
+    echo "Peak  $(echo "$all" | grep 'Peak level' | awk '{printf "%.1f", $NF}') dBFS  (Peak-Samples: $(echo "$all" | grep "Abs Peak count" | awk "{print int(\$NF)}"))"
+    echo "50 Hz  $(band "$tmp" "highpass=f=40:p=2,lowpass=f=60:p=2") dBFS   100 Hz $(band "$tmp" "highpass=f=90:p=2,lowpass=f=110:p=2") dBFS   (Netzbrumm; gut: < −60)"
+    echo ">8 kHz $(band "$tmp" "highpass=f=8000:p=2") dBFS   (Hiss; gut: < −60)"
+    echo "Loudness $(ffmpeg -hide_banner -i "$tmp" -af ebur128 -f null - 2>&1 | grep -E '^\s+I:' | tail -1 | awk '{print $2}') LUFS   (Sprache: ≈ −20)"
+    rm -f "$tmp"
+}
+
+cmd="${1:-get}"
+case "$cmd" in
+    help|-h|--help) usage ;;
+    rebuild) build; echo "gebaut: $BIN" ;;
+    devices) "$BIN" devices ;;
+    default) "$BIN" default "${2:-$DEV}" ;;
+    measure|m) measure "${2:-5}" ;;
+    get) "$BIN" get "${2:-$DEV}" ;;
+    *) if [[ "$cmd" =~ ^[0-9]+([.,][0-9]+)?$ ]]; then "$BIN" set "${2:-$DEV}" "${cmd/,/.}"; else usage; exit 2; fi ;;
+esac
