@@ -40,7 +40,8 @@ Run `<tool> help` (or `--help`) on any of these for the full command list.
 | `audio` | `switchaudio-osx` | Audio routing: switch input/output, list devices, set volume, mute. |
 | `wifi` | — | Wi-Fi: status, list, connect, disconnect, on/off, password of current network, internal+external IP, speedtest. |
 | `screen` | `brightness` (optional) | Display: dark/light mode, mirror, brightness, resolution, lock. |
-| `elgato`, `micgain` | — | Elgato Key Light (mDNS auto-discovery): on/off, brightness, color temperature, favorites, fades. |
+| `elgato` | — | Elgato Key Light (mDNS auto-discovery): on/off, brightness, color temperature, favorites, fades. |
+| `micgain` | `swiftc`, `ffmpeg` | Mic preamp gain via CoreAudio (`micgain 72.5`), default input (`default`), noise measurement (`measure`: RMS, hum, hiss, LUFS). Built for the Elgato XLR Dock / Shure SM7B. |
 | `scene` | — | Cross-tool presets — chain `screen`, `elgato`, `bt`, `audio` etc. into named scenes (`movie`, `work`, `sleep`, …). Stored in `~/.config/scenes/`. |
 
 ### Network
