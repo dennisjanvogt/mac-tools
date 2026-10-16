@@ -22,7 +22,7 @@ Usage: micgain [befehl] [gerät]
   help
 
 Gerät: Teilmatch des Namens, Standard "Elgato XLR Dock" (oder $MICGAIN_DEVICE).
-Richtwerte Shure SM7B am Elgato XLR Dock: Sprache ≈ 70–72,5 dB, Peaks −12…−6 dBFS,
+Dennis' Einstellung (Wave Link): 39,5 dB — nicht ohne Bitte ändern. Ohne Wave Link: ≈ 70–72,5 dB,
 Ruhepegel ≤ −45 dBFS. Siehe wissen/infra-agent/wissen/mikrofon-sm7b.md.
 TXT
 }
