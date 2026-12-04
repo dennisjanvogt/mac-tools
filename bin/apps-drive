@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""apps-drive — sichert eigene Apps und CLIs nach Google Drive (dejawilhelm).
+
+Aufruf:  apps-drive [app|cli|alles] [--dry-run]      Standard: alles
+         apps-drive list | help
+
+Ziel:    Meine Ablage/Apps/<Name>/   je App: 00_README.md (Zweck, Version, Rückweg), quelle/ (ohne .git),
+                                     <Name>-<Version>.app.zip, <name>.gitbundle (ganzer Git-Verlauf), daten/
+         Meine Ablage/CLI/<name>     je CLI die Datei selbst, dazu 00_README.md mit Zweck und Herkunft
+         Meine Ablage/CLI/_share/<dir>/  Quellcode, den ein CLI aus ~/.local/share/<dir> lädt (nur Code-Dateien,
+                                     keine venvs, Browserprofile, Modelle, .bak); seit 04.12.2026
+Regeln:  Was gesichert wird, steht unten in APPS und CLIS. Löscht in Drive nie etwas. Dateien mit
+         Schlüssel-Mustern werden übersprungen und gemeldet. Keine SKAD-Daten, keine Secrets.
+Seit 28.11.2026 (Claude, Auftrag Dennis: „apps ordner bei gdrive … CLI Ordner, wo wir gute clis speichern“).
+"""
+import os, re, sys, shutil, subprocess, tempfile, plistlib, datetime as dt
+from pathlib import Path
+
+H = Path.home()
+DRIVE = H / "Library/CloudStorage/GoogleDrive-dejawilhelm@gmail.com/Meine Ablage"
+SECRET_NAME = re.compile(r"(^\.env|client_secret|credentials|token[^/]*\.json$|\.pem$|\.p12$|oauth[^/]*\.json$)", re.I)
+SECRET_TEXT = re.compile(rb"(sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|ya29\.[\w-]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE)")
+
+APPS = {
+    "Herleiten": {
+        "zweck": "Aufnahme-App für die Kanäle Mathe, Technik und Dennis Jan Vogt (Skript, Mitlesen, Nachaufnahmen, CLI `herleiten`).",
+        "quelle": H / "Movies/Mathe/voice-recorder",
+        "app": H / "Applications/Herleiten.app",
+        "daten": [H / "Library/Application Support/MatheStimme/tasks*.json",
+                  H / "Library/Preferences/de.dennisjanvogt.mathe-stimme.plist"],
+        "rueckweg": [
+            "`quelle/` nach `~/Movies/Mathe/voice-recorder/` kopieren. Mit Verlauf: `git clone voice-recorder.gitbundle voice-recorder` und danach `quelle/` darüberkopieren (dort liegen auch nicht eingecheckte Änderungen).",
+            "App: ZIP im Finder oder mit `ditto -x -k <zip> ~/Applications/` entpacken (nicht mit `unzip`, das bricht die Signatur) oder neu bauen mit `./build.sh` (braucht Xcode mit macOS-26-SDK).",
+            "CLI: `ln -s ~/Applications/Herleiten.app/Contents/Resources/mathe-stimme ~/.local/bin/herleiten`.",
+            "Aufgaben: `daten/tasks.json` nach `~/Library/Application Support/MatheStimme/` kopieren.",
+            "Einstellungen (optional): `daten/*.plist` nach `~/Library/Preferences/`. Mikrofonfreigabe fragt macOS neu ab.",
+            "Schlüssel kommen aus `apikey`, nie aus Drive.",
+        ],
+    },
+}
+# Namen aus ~/.local/bin (Symlinks werden aufgelöst). Auswahl Dennis 28.11.2026: alle eigenen CLIs ohne SKAD-Bezug
+# (nicht dabei: skad-demos, cs, zeit). `herleiten` steckt in der App und liegt unter Apps/Herleiten.
+CLIS = """
+agenten-drive apikey apps-drive audio belege-einnahmen belege-fragen bt btucloud
+btucloud-mount btuvpn canwa dash dictate dl dns elgato
+fireship-drive fluid-stt fntaste footage generate-image kanban literatur llama
+micgain neue-app note paper pc samuel scene screen
+sd-awake-toggle sd-btuvpn sd-dark-toggle sd-dictate sd-mathe-stats sd-mic-mute sd-pc-lock sd-screenshot
+sony-remote sync-alles tafel termine translate whisper wifi worklog
+youtube youtube-drive yt-abtest yt-backup yt-channel yt-community yt-desc yt-endscreen
+yt-endscreen-serien yt-kommentare yt-playlist yt-privacy yt-reach yt-report yt-tags yt-thumb
+yt-upload
+""".split()
+# Schlüssel-Muster nur als Beispiel im Hilfetext, von Hand geprüft (28.11.2026).
+SECRET_OK = {"apikey"}
+# Backends unter ~/.local/share (04.12.2026): nur Code, nie venvs, Browserprofile (Cookies!), Modelle oder Caches.
+SHARE = H / ".local/share"
+SHARE_REF = re.compile(r"\.local/share/([A-Za-z0-9_.-]+)")
+SHARE_EXT = {".py", ".sh", ".ps1", ".vbs", ".js", ".cjs", ".mjs", ".ts", ".md", ".txt", ".toml", ".cfg", ".swift"}
+SHARE_SKIP = re.compile(r"(^\.?venv$|-venv$|^profile|^Default$|^models?$|^__pycache__$|^node_modules$|^last-run$|cache)", re.I)
+
+
+def backends(p):
+    """Verzeichnisse unter ~/.local/share, die ein CLI-Skript lädt (ohne venvs)."""
+    try:
+        namen = set(SHARE_REF.findall(p.read_text(errors="ignore")))
+    except OSError:
+        return []
+    return sorted(n for n in namen if not SHARE_SKIP.search(n) and (SHARE / n).is_dir())
+
+
+def share(name, dst, dry):
+    q, n = SHARE / name, 0
+    for dp, dn, fn in os.walk(q):
+        dn[:] = [d for d in dn if not SHARE_SKIP.search(d) and not d.startswith(".")]
+        for f in fn:
+            pf = Path(dp) / f
+            if pf.suffix.lower() in SHARE_EXT and ".bak" not in f:
+                n += kopiere(pf, dst / "_share" / name / pf.relative_to(q), dry)
+    return n
+
+
+def zweck(p):
+    """Erste sprechende Kommentar- oder Docstring-Zeile der Datei."""
+    try:
+        for z in p.read_text(errors="ignore").splitlines()[1:40]:
+            z = z.strip().lstrip("#").strip().strip('"\'').strip()
+            if len(z) > 12 and not z.startswith(("!", "-*-", "set ", "import ", "from ", "shellcheck")):
+                return z.replace("|", "/")[:160]
+    except OSError:
+        pass
+    return "–"
+
+
+def secret(p):
+    if SECRET_NAME.search(p.name):
+        return True
+    try:
+        return p.stat().st_size < 5_000_000 and bool(SECRET_TEXT.search(p.read_bytes()))
+    except OSError:
+        return False
+
+
+def kopiere(src, dst, dry):
+    """Einzeldatei, nur wenn neu oder geändert. True = kopiert."""
+    if secret(src):
+        print("  ÜBERSPRUNGEN (Schlüssel-Muster):", src); return False
+    if dst.exists() and dst.stat().st_size == src.stat().st_size and int(dst.stat().st_mtime) >= int(src.stat().st_mtime):
+        return False
+    if not dry:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return True
+
+
+def app(name, cfg, dry):
+    dst = DRIVE / "Apps" / name
+    q = cfg["quelle"]
+    n = 0
+    for dp, dn, fn in os.walk(q):
+        dn[:] = [d for d in dn if d not in (".git", "__pycache__", "node_modules", ".build", "DerivedData") and not d.endswith(".app")]
+        for f in fn:
+            if f != ".DS_Store":
+                p = Path(dp) / f
+                n += kopiere(p, dst / "quelle" / p.relative_to(q), dry)
+    ver = "?"
+    if cfg.get("app") and cfg["app"].exists():
+        info = plistlib.loads((cfg["app"] / "Contents/Info.plist").read_bytes())
+        ver = f"{info.get('CFBundleShortVersionString', '?')} (Build {info.get('CFBundleVersion', '?')})"
+        z = dst / f"{name}-{info.get('CFBundleShortVersionString', 'x')}.app.zip"
+        if not z.exists():
+            n += 1
+            if not dry:
+                dst.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory() as td:
+                    t = Path(td) / z.name
+                    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(cfg["app"]), str(t)], check=True)
+                    shutil.copy2(t, z)
+    if (q / ".git").exists() and not dry:
+        with tempfile.TemporaryDirectory() as td:
+            b = Path(td) / (q.name + ".gitbundle")
+            r = subprocess.run(["git", "-C", str(q), "bundle", "create", str(b), "--all"], capture_output=True, text=True)
+            if r.returncode:
+                print("  Git-Bundle fehlgeschlagen:", r.stderr[-300:])
+            else:
+                shutil.copy2(b, dst / b.name); n += 1
+    for muster in cfg.get("daten", []):
+        for p in sorted(muster.parent.glob(muster.name)):
+            n += kopiere(p, dst / "daten" / p.name, dry)
+    stand = subprocess.run(["git", "-C", str(q), "log", "-1", "--format=%h %s (%ad)", "--date=short"], capture_output=True, text=True).stdout.strip()
+    offen = len(subprocess.run(["git", "-C", str(q), "status", "--short"], capture_output=True, text=True).stdout.splitlines())
+    txt = f"# {name}\n\nStand {dt.date.today().isoformat()}, erzeugt von `apps-drive` (nicht von Hand bearbeiten, wird überschrieben).\n\n" \
+          f"{cfg['zweck']}\n\n- Version: {ver}\n- Quelle auf dem Mac: `{str(q).replace(str(H), '~')}`\n" \
+          f"- Letzter Commit: {stand or '–'}; nicht eingecheckte Dateien: {offen} (liegen in `quelle/`)\n\n" \
+          "## Inhalt\n- `quelle/`: Arbeitsstand des Quellcodes ohne `.git`\n- `*.app.zip`: gebaute App\n" \
+          "- `*.gitbundle`: ganzer Git-Verlauf\n- `daten/`: Daten und Einstellungen der App\n\n## Zurückholen\n" \
+          + "\n".join(f"{i}. {s}" for i, s in enumerate(cfg["rueckweg"], 1)) + "\n"
+    if not dry:
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "00_README.md").write_text(txt)
+    print(f"App {name}: {n} Dateien {'wären' if dry else ''} neu/aktualisiert → {dst}")
+
+
+def clis(dry):
+    dst = DRIVE / "CLI"
+    n, zeilen, geteilt = 0, [], {}
+    for name in sorted(CLIS):
+        p = (H / ".local/bin" / name).resolve()
+        if not p.is_file():
+            print("  fehlt:", name); continue
+        if name not in SECRET_OK and secret(p):
+            print("  ÜBERSPRUNGEN (Schlüssel-Muster):", name); continue
+        z = dst / name
+        if not (z.exists() and z.stat().st_size == p.stat().st_size and int(z.stat().st_mtime) >= int(p.stat().st_mtime)):
+            n += 1
+            if not dry:
+                dst.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, z)
+        bk = backends(p)
+        for b in bk:
+            geteilt.setdefault(b, []).append(name)
+        zeilen.append(f"| `{name}` | {zweck(p)} | `{str(p.parent).replace(str(H), '~')}`"
+                      + "".join(f", `_share/{b}`" for b in bk) + " |")
+    for b in sorted(geteilt):
+        n += share(b, dst, dry)
+    if not dry:
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "00_README.md").write_text(
+            f"# CLI\n\nStand {dt.date.today().isoformat()}, erzeugt von `apps-drive` (wird überschrieben).\n\n"
+            "Eigene Kommandozeilen-Werkzeuge. Zurückholen: Datei nach `~/.local/bin/` kopieren, `chmod +x`; steht in der Tabelle `_share/<dir>`, "
+            "diesen Ordner nach `~/.local/share/<dir>` kopieren (Python-Umgebung `~/.local/share/video-tools-venv` neu anlegen, Browserprofile mit `yt-endscreen setup`). "
+            "Hilfe je Werkzeug: `<name> help`. "
+            "Schlüssel kommen aus `apikey`, nie aus Drive. Vollständige Beschreibung: `Agenten/werkzeuge/REGISTER.md`.\n\n"
+            "| CLI | Zweck (erste Zeile der Datei) | Quelle auf dem Mac |\n|---|---|---|\n" + "\n".join(zeilen) + "\n")
+    print(f"CLI: {n} Dateien {'wären ' if dry else ''}neu/aktualisiert (inkl. _share: {', '.join(sorted(geteilt)) or '–'}) → {dst}")
+
+
+def main():
+    a = [x for x in sys.argv[1:] if not x.startswith("-")]
+    dry = "--dry-run" in sys.argv or "-n" in sys.argv
+    was = a[0] if a else "alles"
+    if was in ("help",) or "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__); return
+    if was == "list":
+        print("Apps:", ", ".join(APPS) or "–"); print("CLIs:", ", ".join(sorted(CLIS)) or "–"); return
+    if not DRIVE.is_dir():
+        sys.exit(f"Google Drive nicht gemountet: {DRIVE}")
+    if was not in ("app", "cli", "alles"):
+        sys.exit("unbekannt: " + was + " (apps-drive help)")
+    if was in ("app", "alles"):
+        for name, cfg in APPS.items():
+            app(name, cfg, dry)
+    if was in ("cli", "alles"):
+        clis(dry)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# fireship-drive — spiegelt das Wichtige aus ~/Movies/Mathe nach Google Drive.
+#   System:    Code, Regeln, Doku, Analysen, Thumbnails  → Gewerbe/05_Content-Produktion/…/Fireship
+#   Originale: Rohaufnahmen der Stimme (raw/roh/aufnahme) → Videos & Footage/Mathe, hergeleitet – Aufnahmen
+# Nicht gespiegelt (neu erzeugbar oder auf YouTube): node_modules, Renders (mp4), Schnitt-/Mix-WAVs,
+# Prüfbilder, Stills, ZIP-Pakete, remotion/public. Löscht in Drive nichts (kein --delete).
+#
+# Aufruf: fireship-drive [--dry-run]     help: fireship-drive help
+set -euo pipefail
+
+SRC="$HOME/Movies/Mathe/"
+DRIVE="$HOME/Library/CloudStorage/GoogleDrive-dejawilhelm@gmail.com/Meine Ablage"
+SYS_DST="$DRIVE/Claude-Arbeitsordner/01_Gewerbe – YouTube/05_Content-Produktion/Fireship (Video-System, ohne Videos)/Fireship/"
+ORIG_DST="$DRIVE/Videos & Footage/Mathe, hergeleitet – Aufnahmen (Originale)/"
+
+case "${1:-}" in
+  help|-h|--help) sed -n 2,8p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --dry-run|-n) DRY=(-n --stats) ;;
+  "") DRY=() ;;
+  *) echo "unbekannt: $1 (fireship-drive help)" >&2; exit 2 ;;
+esac
+
+[ -d "$DRIVE" ] || { echo "Google Drive nicht gemountet: $DRIVE" >&2; exit 1; }
+mkdir -p "$SYS_DST" "$ORIG_DST"
+
+SYS_FILTER=$(mktemp); ORIG_FILTER=$(mktemp); trap 'rm -f "$SYS_FILTER" "$ORIG_FILTER"' EXIT
+cat > "$SYS_FILTER" <<'EOF'
+- .DS_Store
+- node_modules/
+- __pycache__/
+- *.pyc
+- remotion/out/
+- remotion/public/
+- source/
+- pruefbilder/
+- pruefung/
+- stills/
+- stills-jpg/
+- standbilder/
+- mp4-proben/
+- qa/
+- qa-all-sheets/
+- frames/
+- *.wav
+- *.mp3
+- *.mp4
+- *.mov
+- *.m4a
+- *.f32
+- *.zip
+- *.framemd5
+EOF
+cat > "$ORIG_FILTER" <<'EOF'
++ */
++ source/aufnahmen/*-roh.wav
++ source/aufnahmen/*-meta.json
++ source/aufnahmen/*-abgleich.json
++ source/*/aufnahme/**
++ source/**/raw.wav
++ source/**/roh48k.wav
++ source/**/raw-v*.wav
++ source/**/roh.mp4
++ source/**/roh.mp3
+- *
+EOF
+
+echo "== System → Drive"
+rsync -a ${DRY[@]+"${DRY[@]}"} --filter="merge $SYS_FILTER" "$SRC" "$SYS_DST"
+echo "== Originale → Drive"
+rsync -a ${DRY[@]+"${DRY[@]}"} --prune-empty-dirs --filter="merge $ORIG_FILTER" "$SRC" "$ORIG_DST"
+echo "fertig. Drive lädt im Hintergrund hoch."
